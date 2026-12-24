@@ -1,0 +1,130 @@
+# Detecting LLM-Generated Fake Product Reviews: Classical, Transformer, and Robust Detectors
+
+Akshat Verma, Gurkirat Singh, Shinaya Arora
+
+ECS 111, Spring 2026, UC Davis. Instructor: Zhe Zhao.
+
+
+## Abstract
+
+Large language models have made it cheap to mass-produce fluent product reviews, which threatens the trust signals consumers rely on when shopping online. We study fake-review detection as a binary classification problem on the Salminen et al. (2022) Amazon dataset (40,432 reviews, balanced between human-written and GPT-2-generated text). We build and compare seven detectors that span a wide range of model families: three classical baselines (Logistic Regression, Multinomial Naive Bayes, Random Forest) on TF-IDF features, an Enhanced Logistic Regression that adds 15 stylometric features, two fine-tuned transformers (DistilBERT and RoBERTa), and a "robust" RoBERTa variant that combines paraphrase-based contrastive training with restricted embeddings. Fine-tuned RoBERTa is the strongest detector at 95.8% accuracy and 0.996 AUC, but a McNemar test shows it is *not* statistically distinguishable from the much simpler Enhanced Logistic Regression (95.2% accuracy, p = 0.12), which trains in seconds on a CPU. Our main practical takeaway is that a well-tuned TF-IDF model with a small set of stylometric features is a competitive, cheap detector for GPT-2-era fake reviews, and that the deployment-critical false-positive rate (FPR at 95% TPR) separates the models more sharply than raw accuracy.
+
+
+## 1. Introduction
+
+Online product reviews shape a huge fraction of consumer purchasing decisions every year. The cost of generating a fluent, on-topic fake review with a publicly available LLM is now basically zero, while the value of placing a fake review (from a dishonest seller's perspective) is still high. That gap is what makes automatic detection of machine-generated reviews worth studying.
+
+A lot of recent work proposes detectors for LLM-generated text in general. DetectGPT [1] uses log-probability curvature under a source model, and Binoculars [3] does a two-model perplexity contrast and achieves strong zero-shot detection. These methods are powerful but heavy: they assume access to one or more language models at inference time. For the specific, narrower task of flagging fake *product reviews*, it is not obvious that this machinery is necessary. Salminen et al. [4], who released the dataset we use, report that classical classifiers already do well on this data.
+
+This project asks a focused, practical question: **how do detectors of increasing complexity actually compare on fake-review detection, and is the extra cost of transformers justified?** We are not proposing a new detection method. Instead we build a clean, reproducible pipeline and benchmark seven detectors that range from a one-second Logistic Regression to a fine-tuned RoBERTa. Our contributions are:
+
+1. A like-for-like comparison of seven detectors on a held-out test set of 6,065 reviews, reporting accuracy, macro F1, ROC-AUC, and the false-positive rate at 95% true-positive rate (FPR@95%).
+2. A statistical-significance analysis (McNemar's test) showing that the best classical model and a fine-tuned RoBERTa make statistically indistinguishable errors on this dataset.
+3. An honest evaluation of a "robust" detector built from paraphrase-contrastive training and restricted embeddings, including a negative result about its clean-data accuracy.
+
+
+## 2. Related Work
+
+DetectGPT (Mitchell et al. [1]) uses log-probability curvature under a source LLM to tell generated text apart from human text without training a detector. Binoculars (Hans et al. [3]) builds on that idea and gets stronger results by contrasting the perplexity of two language models. Both work zero-shot but are evaluated on general machine-generated text rather than the review-detection setting specifically.
+
+For fake-review detection, Salminen et al. [4] released the dataset we use and report around 89% accuracy with a tuned Logistic Regression baseline. Our classical numbers are consistent with and slightly above theirs, which we attribute to richer n-gram features and validation-set tuning.
+
+Two ideas from the broader robustness literature motivate our seventh model. Krishna et al. [2] show that paraphrasing the input can change a detector's prediction, which suggests training a detector to be invariant to paraphrase. Kuznetsov et al. [5] show that AI-text detectors learn domain-specific spurious features in their embedding space, and that "restricting" the embedding (removing dominant directions) improves generalization. Our Robust RoBERTa combines these two ideas; Section 5 discusses why it underperforms on clean data.
+
+
+## 3. Methodology
+
+### 3.1 Dataset
+
+We use the fake-reviews corpus from Salminen et al. [4], publicly available on Kaggle. It contains 40,432 Amazon reviews evenly balanced between human-written reviews (labeled OR for "original") and reviews generated by a GPT-2-based model (labeled CG for "computer-generated"). The reviews span 10 product categories and 5 rating levels. Human reviews average 73.6 words, generated ones 61.3 words. We split the data 70/15/15 into training (28,302), validation (6,065), and test (6,065), stratified on the label.
+
+### 3.2 Features
+
+The classical models use two feature blocks. The first is TF-IDF over 1- to 3-grams, capped at 10,000 features, with `min_df=3`, `max_df=0.9`, and sublinear TF scaling. The second is a 15-dimensional set of stylometric features: word count, character count, mean and standard deviation of word length, exclamation count, question count, uppercase ratio, sentence count, mean and standard deviation of sentence length, type-token ratio, function-word ratio, punctuation density, digit ratio, and a Flesch-Kincaid-style readability proxy. The stylometric block is standardized on the training set before being concatenated with the sparse TF-IDF representation. The transformer models operate directly on raw review text tokenized to a maximum of 256 tokens.
+
+### 3.3 Models
+
+We train seven detectors:
+
+1. **Logistic Regression** on TF-IDF.
+2. **Multinomial Naive Bayes** on TF-IDF.
+3. **Random Forest** on TF-IDF.
+4. **Enhanced Logistic Regression** on TF-IDF concatenated with the 15 stylometric features.
+5. **DistilBERT**, fine-tuned for sequence classification.
+6. **RoBERTa** (roberta-base), fine-tuned for sequence classification.
+7. **Robust RoBERTa**, our implementation of the proposal's defense idea: RoBERTa fine-tuned with a classification loss plus a paraphrase-consistency loss (each review is paraphrased with a T5 model, and the [CLS] representations of a review and its paraphrase are pulled together), after which the top principal directions of the embedding space are removed ("restricted embeddings", [5]) and a logistic head is fit on the restricted features.
+
+Classical hyperparameters were tuned on the validation set by grid search (C for the two LR models, alpha for NB, `n_estimators` and `max_depth` for RF), and the final classical models were refit on the combined train+validation set. We also ran 5-fold stratified cross-validation on the training pool for the classical models and report mean and standard deviation of macro F1.
+
+**Compute note.** Fine-tuning was done on a laptop GPU (Apple MPS), with no dedicated training server. To keep training tractable, the transformer models (5–7) were fine-tuned on a 6,000-review subset of the training pool rather than the full 28,302; the classical models use the full pool. The transformer numbers should therefore be read as a lower bound on what full-data fine-tuning would achieve.
+
+### 3.4 Evaluation Metrics
+
+We report accuracy, macro F1, ROC-AUC, and FPR at 95% TPR on the held-out test set. FPR@95% is the rate at which honest reviewers get incorrectly flagged when the detector is operated at high recall on fake reviews, which is the most relevant number for deployment. We also use McNemar's test to check whether differences between selected pairs of detectors are statistically significant. All experiments use a fixed random seed of 42.
+
+
+## 4. Experiments and Results
+
+### 4.1 Detection Performance
+
+Table 1 reports test-set metrics for all seven detectors and 5-fold cross-validation F1 for the classical models.
+
+| Model               | CV F1 (mean +/- std) | Test Acc | Test F1 | Test AUC | FPR@95% |
+|---------------------|----------------------|----------|---------|----------|---------|
+| RoBERTa             | --                   | 0.9576   | 0.9576  | 0.9964   | 0.0135  |
+| DistilBERT          | --                   | 0.9533   | 0.9533  | 0.9954   | 0.0211  |
+| Enhanced LR         | 0.9487 +/- 0.0027    | 0.9522   | 0.9522  | 0.9895   | 0.0468  |
+| Logistic Regression | 0.9417 +/- 0.0022    | 0.9434   | 0.9434  | 0.9869   | 0.0640  |
+| Random Forest       | 0.9038 +/- 0.0018    | 0.9105   | 0.9103  | 0.9713   | 0.1665  |
+| Naive Bayes         | 0.9010 +/- 0.0044    | 0.8991   | 0.8990  | 0.9668   | 0.1995  |
+| Robust RoBERTa      | --                   | 0.6237   | 0.6221  | 0.6529   | 0.8302  |
+
+Table 1: held-out test performance, sorted by accuracy. Fine-tuned RoBERTa is best on every metric, with DistilBERT and Enhanced LR close behind. The FPR@95% column spreads the models out far more than accuracy does: RoBERTa flags only 1.4% of honest reviewers at high recall, while Naive Bayes flags 20%.
+
+### 4.2 Statistical Significance
+
+Table 2 reports McNemar's test for three model pairs.
+
+| Pair                          | A-only correct | B-only correct | chi^2   | p-value   | Significant? |
+|-------------------------------|----------------|----------------|---------|-----------|--------------|
+| Enhanced LR vs Random Forest  | 368            | 115            | 131.48  | 1.9e-30   | yes          |
+| Enhanced LR vs RoBERTa        | 195            | 228            | 2.42    | 0.12      | no           |
+| RoBERTa vs Robust RoBERTa     | 2167           | 142            | 1774.18 | < 1e-300  | yes          |
+
+Table 2: McNemar tests. The headline result is the middle row: Enhanced Logistic Regression and fine-tuned RoBERTa are *not* statistically distinguishable (p = 0.12), even though RoBERTa is nominally 0.5 points more accurate. In other words, for this dataset a TF-IDF model with 15 hand-crafted stylometric features matches a fine-tuned transformer, at a tiny fraction of the training and inference cost.
+
+
+## 5. Discussion and Analysis
+
+**Simple models are competitive here.** The clearest finding is that the gap between the best classical detector (Enhanced LR, 95.2%) and the best transformer (RoBERTa, 95.8%) is small and statistically insignificant. The 15 stylometric features buy about 0.9 points over plain TF-IDF Logistic Regression (94.3% to 95.2%), and that lift is consistent across all five cross-validation folds, which supports the proposal's hypothesis that combining linguistic and behavioral signal helps. For GPT-2-era reviews, the n-gram and stylometric signal is strong enough that a transformer is not clearly worth its cost.
+
+**The robust model underperforms, and that is the honest result.** Robust RoBERTa scored only 62.4% accuracy. This is expected rather than a bug: its design goal is robustness to perturbation, not clean accuracy, and we evaluate only on clean test data. Two of its components actively trade clean accuracy away. The restricted-embeddings step deliberately removes the highest-variance directions of the embedding space, which can discard discriminative signal; and the paraphrase-consistency loss pushes the model to ignore exactly the surface features (specific tokens, punctuation) that are most useful for separating GPT-2 text from human text on this corpus. It was also trained on the smallest sample. We report it as a negative result: the proposal's Stage-3 defense, evaluated on clean detection accuracy alone, costs more than it returns.
+
+**Error analysis.** On the best model (RoBERTa), 257 of 6,065 test reviews are misclassified. The errors are highly asymmetric: 238 are false positives (human reviews flagged as AI) and only 19 are false negatives (AI reviews that slipped through). The detector is therefore conservative in the wrong direction for deployment — it rarely misses a fake review but over-flags genuine ones, which is exactly the failure mode the FPR@95% metric is meant to surface.
+
+**Limitations.** First, our generated text is GPT-2-era only; detectors trained on GPT-2 outputs transfer imperfectly to GPT-3.5/GPT-4/Claude, so these numbers may not hold for newer generators. Second, the transformers were fine-tuned on a 6,000-review subset for compute reasons, so their reported numbers are conservative. Third, the dataset is Amazon-only, with no cross-domain check against Yelp or TripAdvisor.
+
+**Ethics.** These detectors are dual-use, and the cost of a false positive is real: a flagged review can hurt an honest reviewer or seller. The FPR@95% column makes that explicit (1.4% for RoBERTa, 20% for Naive Bayes), and our error analysis shows the best model's mistakes are overwhelmingly false positives, which is the more harmful direction.
+
+
+## 6. Conclusion
+
+We built and compared seven fake-review detectors on the Salminen et al. dataset, from a one-second Logistic Regression to a fine-tuned RoBERTa and a robust RoBERTa variant. Fine-tuned RoBERTa is the most accurate detector at 95.8%, but it is statistically indistinguishable from a TF-IDF-plus-stylometric Logistic Regression that is orders of magnitude cheaper to train and run. Our robust model, which implements paraphrase-contrastive training with restricted embeddings, underperforms on clean accuracy, illustrating that a robustness-oriented design has a real clean-data cost. The practical recommendation for GPT-2-era fake-review detection is that a well-tuned classical model is a strong, cheap default, and that the false-positive rate, not accuracy, is the metric that should drive model choice. Natural next steps are to test against newer LLM generators and to fine-tune the transformers on the full training pool with proper GPU compute.
+
+
+## Contributions
+
+All three authors contributed equally. See [Team](../README.md#team) for roles.
+
+
+## References
+
+[1] Mitchell, E., Lee, Y., Khazatsky, A., Manning, C. D., and Finn, C. (2023). DetectGPT: Zero-Shot Machine-Generated Text Detection using Probability Curvature. In Proceedings of the 40th International Conference on Machine Learning (ICML).
+
+[2] Krishna, K., Song, Y., Karpinska, M., Wieting, J., and Iyyer, M. (2023). Paraphrasing evades detectors of AI-generated text, but retrieval is an effective defense. In Advances in Neural Information Processing Systems 36 (NeurIPS).
+
+[3] Hans, A., Schwarzschild, A., Cherepanova, V., Kazemi, H., Saha, A., Goldblum, M., Geiping, J., and Goldstein, T. (2024). Spotting LLMs With Binoculars: Zero-Shot Detection of Machine-Generated Text. In Proceedings of the 41st International Conference on Machine Learning (ICML).
+
+[4] Salminen, J., Kandpal, C., Kamel, A. M., Jung, S.-G., and Jansen, B. J. (2022). Creating and detecting fake reviews of online products. Journal of Retailing and Consumer Services, 64, 102771.
+
+[5] Kuznetsov, K., Tulchinskii, E., Kushnareva, L., Magai, G., Barannikov, S., Nikolenko, S., and Piontkovskaya, I. (2024). Robust AI-Generated Text Detection by Restricted Embeddings. In Findings of the Association for Computational Linguistics: EMNLP 2024.

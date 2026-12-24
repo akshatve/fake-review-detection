@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fake-review-detection"
+version = "1.0.0"
+description = "Benchmark of seven detectors for LLM-generated product reviews"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy",
+    "pandas",
+    "scipy",
+    "scikit-learn<1.10",
+    "statsmodels",
+    "matplotlib",
+    "seaborn",
+]
+
+[project.optional-dependencies]
+transformers = ["torch", "transformers", "accelerate"]
+dev = ["pytest"]
+
+[project.scripts]
+fake-review-detection = "fake_review_detection.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
