@@ -112,7 +112,7 @@ Tables and figures are written to `outputs/`. The published results are in [`res
 
 ## Team
 
-Built by Akshat Verma, Gurkirat Singh, and Shinaya Arora for ECS 111 at UC Davis, Spring 2026.
+Built by Akshat Verma, Gurkirat Singh, and Shinaya Arora.
 
 - **Akshat Verma:** pipeline design, feature engineering, transformer training
 - **Shinaya Arora:** pipeline co-development, data validation, literature review
